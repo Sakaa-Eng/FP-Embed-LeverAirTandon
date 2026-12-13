@@ -1,86 +1,95 @@
 # Node Sensor Hemat Energi — Level Air Tandon (Alt. C)
 
-Proyek **Tugas Final Sistem Tertanam (ITS)**: Node sensor pengukur level air tandon berbasis **ESP32-S3** dan sensor ultrasonik **HC-SR04** dengan strategi manajemen daya **Light-Sleep** dan **Deep-Sleep** menggunakan **Arduino-ESP32 Core 3.x** (PlatformIO).
+Proyek **Tugas Final Sistem Tertanam (ITS)**: Node sensor pengukur level air tandon berbasis **ESP32-S3**, sensor ultrasonik **HC-SR04**, dan layar bulat **LCD TFT GC9A01 (240×240)** dengan manajemen daya **Light-Sleep** dan **Deep-Sleep** menggunakan **Arduino-ESP32 Core 3.x** (PlatformIO).
 
-## Spesifikasi Tugas (Alternatif C)
+---
 
-| Komponen / Parameter | Spesifikasi |
-|---|---|
-| Mikrokontroler | ESP32-S3-DevKitM-1 |
-| Framework | Arduino-ESP32 Core 3.x (`pioarduino`) |
-| Sensor & Antarmuka | Ultrasonik HC-SR04 (pulsa `ECHO` diukur dengan hardware timer `esp_timer_get_time`) |
-| Light-Sleep | Jeda wajib **±60 ms** antar-ping (5 ping per siklus) |
-| Deep-Sleep | Jeda **2 menit (120 detik)** antar-siklus pengukuran |
-| Target Analisis | Pengukuran arus tiap fase & estimasi umur baterai **2000 mAh** |
+## Apa Saja yang Dilakukan Proyek Ini?
 
-## Wiring HC-SR04 ke ESP32-S3
+1. **Pengukuran Level Air Ultrasonik (HC-SR04 + Hardware Timer)**:
+   - Mengirim pulsa pemicu `TRIG` (10 µs) dan mengukur lebar pulsa `ECHO` dengan presisi mikrodetik menggunakan `esp_timer_get_time()`.
+   - Mengambil **5× sampel (ping)** per siklus, memvalidasi rentang bacaan (2–400 cm), lalu menghitung nilai **median** agar tahan terhadap *noise* atau *outlier* pantulan permukaan air.
+   - Mengonversi jarak ke estimasi tinggi air (cm) dan persentase (%) pada wadah uji coba (tinggi total 15 cm, *deadzone* sensor penuh 2 cm).
+2. **Tampilan Visual di LCD TFT GC9A01 & Serial Monitor**:
+   - Menampilkan persentase level air, bar grafik indikator warna, tinggi air (cm), jarak sensor (cm), mode aktif, serta nomor siklus pada layar bulat 240×240.
+   - Pada Serial Monitor (`115200` baud), menampilkan log per ping, nilai median, penyebab bangun (*wakeup cause*), serta durasi aktual fase Aktif dan Light-Sleep.
+3. **Optimasi Konsumsi Daya**:
+   - Menurunkan frekuensi CPU ke **80 MHz** (`setCpuFrequencyMhz(80)`).
+   - Menjalankan seluruh pengukuran (5 ping + 4× Light-Sleep) sebelum menyalakan LCD/Serial pada mode hemat energi.
+   - Mematikan layar dan lampu latar LCD (`DISPOFF`, `SLPIN`, `BLK = LOW`) serta mengunci level pin (`gpio_hold_en`) pada `TRIG`, `BLK`, dan `RST` selama **Deep-Sleep**.
+4. **Kontrol 3 Mode Operasi via Tombol Onboard (`BOOT` / `GPIO 0` & `RST`)**:
+   - **`REALTIME`** *(default saat power-on / tekan `RST`)*: LCD menyala terus, memperbarui pembacaan tiap ~1 detik (tetap memakai Light-Sleep 60 ms antar-ping).
+   - **`DEEP-SLEEP 2M`** *(tekan `BOOT` 1×)*: melakukan 1 siklus ukur → menampilkan hasil di LCD selama 4 detik → mematikan LCD & masuk **Deep-Sleep 2 menit (120 detik)** secara berulang.
+   - **`UKUR ARUS`** *(tekan `BOOT` 1× lagi saat hitung mundur 4 detik)*: menjalankan uji 3 fase bertahap dengan LCD dan Serial mati total (**Active 10 detik**, **Light-Sleep 10 detik**, **Deep-Sleep 120 detik**) agar arus tiap fase mudah dibaca dengan multimeter.
 
+---
+
+## Mengapa Proyek Ini Membutuhkan Light-Sleep dan Deep-Sleep?
+
+### 1. Mengapa Membutuhkan **Light-Sleep** (±60 ms antar-ping)?
+- **Kebutuhan Fisik Sensor**: Berdasarkan datasheet HC-SR04, diperlukan jeda minimal **±60 ms** antar-pengukuran agar gelombang ultrasonik (*echo* sisa) dari ping sebelumnya benar-benar mereda dan tidak mengacaukan pembacaan ping berikutnya.
+- **Efisiensi Energi**: Jika jeda 60 ms dilakukan dengan `delay(60)`, CPU tetap menyala penuh (*idle busy-wait*) selama total 4 × 60 ms = **240 ms** per siklus. Dengan **`esp_light_sleep_start()`**, CPU ditidurkan sementara tetapi **isi RAM, variabel loop, dan akumulator hasil ping tetap tersimpan**, sehingga pengukuran ping berikutnya bisa langsung dilanjutkan dalam hitungan mikrodetik tanpa harus *reboot*.
+
+### 2. Mengapa Membutuhkan **Deep-Sleep** (2 menit antar-siklus)?
+- **Karakteristik Sistem Tandon**: Ketinggian air tandon berubah secara perlahan, sehingga pengukuran setiap **2 menit (120 detik)** sudah sangat memadai dan tidak perlu memantau terus-menerus setiap detik.
+- **Penghematan Maksimal**: Dalam satu siklus ~120,25 detik, lebih dari **99% waktu** dihabiskan hanya untuk menunggu siklus berikutnya. Dengan **`esp_deep_sleep_start()`**, CPU, SRAM utama, dan periferal dimatikan total (hanya **RTC Timer** dan **RTC Memory** untuk menyimpan mode & jumlah siklus yang tetap aktif), serta LCD/backlight diputus. Hal ini menekan arus rata-rata secara drastis sehingga node sensor dapat bertahan jauh lebih lama menggunakan baterai.
+
+---
+
+## Wiring Rangkaian
+
+### Sensor HC-SR04 → ESP32-S3-DevKitM-1
 | Pin HC-SR04 | Pin ESP32-S3 | Keterangan |
 |---|---|---|
-| `VCC` | `5V` | Catu daya sensor (atau `3V3` jika memakai versi HC-SR04P / 3.3V) |
+| `VCC` | `5V` | Catu daya sensor 5 V |
 | `GND` | `GND` | Ground |
 | `TRIG` | `GPIO 4` | Output pemicu pulsa 10 µs |
-| `ECHO` | `GPIO 5` | Input pulsa gema *(gunakan pembagi tegangan 1 kΩ + 2 kΩ jika sensor 5V agar aman untuk GPIO 3.3V)* |
+| `ECHO` | `GPIO 5` | Input pulsa gema *(melalui pembagi tegangan 1 kΩ + 2 kΩ agar aman untuk GPIO 3.3 V)* |
 
-## Strategi Hemat Energi & Optimasi Kode
+### LCD TFT GC9A01 (240×240 SPI) → ESP32-S3-DevKitM-1
+| Pin GC9A01 | Pin ESP32-S3 | Fungsi |
+|---|---|---|
+| `VCC` | `3V3` | Catu daya LCD 3.3 V |
+| `GND` | `GND` | Ground |
+| `SCL` | `GPIO 12` | SPI Clock |
+| `SDA` | `GPIO 11` | SPI MOSI |
+| `RES` | `GPIO 14` | Reset LCD |
+| `DC` | `GPIO 13` | Data / Command |
+| `CS` | `GPIO 10` | Chip Select SPI |
+| `BLK` | `GPIO 15` | Kontrol Backlight *(dimatikan saat Deep-Sleep)* |
 
-1. **Light-Sleep (±60 ms antar-ping)**:
-   - Datasheet HC-SR04 mensyaratkan jeda minimal ~60 ms antar pengukuran agar gema ultrasonik dari ping sebelumnya benar-benar mereda sebelum ping berikutnya dikirim.
-   - Dibanding memakai `delay(60)` (CPU tetap aktif penuh), `esp_light_sleep_start()` menidurkan CPU sambil tetap mempertahankan isi RAM dan state program (variabel loop & buffer ping) sehingga bisa langsung melanjutkan ping berikutnya.
-2. **Deep-Sleep (2 menit antar-siklus)**:
-   - Level air tandon berubah secara perlahan, sehingga pengukuran setiap 2 menit sudah memadai.
-   - `esp_deep_sleep_start()` mematikan CPU, RAM utama, dan periferal (hanya RTC timer & RTC memory `g_bootCount` yang aktif), menekan konsumsi arus hingga orde mikroampere.
-3. **Optimasi Efisiensi & Keandalan**:
-   - **Frekuensi CPU 80 MHz** (`setCpuFrequencyMhz(80)`): menurunkan arus fase aktif secara signifikan dibanding 240 MHz sambil menjaga APB clock 80 MHz untuk akurasi timer & UART 115200.
-   - **Tanpa `delay()` saat boot & tanpa UART TX di tengah loop ping**: seluruh 5 ping dan 4 light-sleep diselesaikan terlebih dahulu sebelum mencetak ke Serial, menghindari pemborosan waktu bangun serta `Serial.flush()` berulang.
-   - **GPIO Hold pada `TRIG_PIN`** (`gpio_hold_en` + `gpio_deep_sleep_hold_en`): menjaga pin trigger tetap `LOW` selama deep-sleep agar tidak mengambang / memicu sensor secara tidak sengaja.
-   - **Median Filtering & Validasi Rentang (2–400 cm)**: lebih tahan terhadap *outlier* pantulan air dibanding rata-rata biasa, serta mengecek kondisi *idle* pin `ECHO` sebelum memicu ping.
-   - **Pembacaan Wakeup Cause & Durasi Fase Otomatis**: Serial Monitor langsung menampilkan penyebab bangun (*Power-On / Reset* vs *Deep-Sleep Timer*) serta durasi aktual fase Aktif dan Light-Sleep tiap siklus untuk memudahkan perhitungan umur baterai.
+### Catu Daya Baterai
+- 2× Baterai **18650 1200 mAh (3.7 V)** dirangkai **seri (2S ≈ 7.4 V)** → **Step-Down (Buck Converter)** disetel ke **~5.0 V** → masuk ke pin **`5V`** dan **`GND`** ESP32-S3.
 
-## Toggle Konfigurasi di `src/main.cpp`
+---
 
-Di bagian atas [`src/main.cpp`](src/main.cpp) (bisa juga di-override via `build_flags` di [`platformio.ini`](platformio.ini)):
+## Hasil Pengukuran Arus Tiap Fase & Estimasi Umur Baterai (2000 mAh)
 
-- `#define MODE_REALTIME`
-  - `1` — **Mode Realtime (Testing/Kalibrasi)**: menjalankan 5 ping + light-sleep 60 ms dan menampilkan hasil terus-menerus tiap ~1 detik di Serial Monitor (`115200` baud).
-  - `0` — **Mode Tugas Resmi (Demo & Ukur Arus)**: menjalankan 1 siklus pengukuran (5 ping + light-sleep 60 ms) lalu langsung masuk **deep-sleep 2 menit**.
-- `#define ENABLE_SERIAL_LOG`
-  - `1` — Mengaktifkan output Serial Monitor (`115200` baud).
-  - `0` — Mematikan log Serial untuk pengukuran arus murni tanpa overhead UART TX.
+| Fase | Durasi per Siklus ($t$) | Arus Terukur ($I$) | Muatan per Siklus ($I \times t$) |
+|---|---|---|---|
+| Active (5 ping + olah data) | `... s` | `... mA` | `... mA·s` |
+| Light-Sleep (4 × 60 ms) | `... s` | `... mA` | `... mA·s` |
+| Deep-Sleep | `120.00 s` | `... mA` | `... mA·s` |
 
-Parameter geometri wadah di `namespace Config` ([`src/main.cpp`](src/main.cpp)):
-- `JARAK_SENSOR_KE_DASAR_CM` (`15.0f`): jarak dari sensor ke dasar wadah saat air kosong.
-- `JARAK_PENUH_CM` (`2.0f`): jarak dari sensor ke permukaan air saat penuh (deadzone HC-SR04 ~2 cm).
+Rumus arus rata-rata ($I_{\text{avg}}$) dan estimasi umur baterai acuan **2000 mAh**:
+
+$$I_{\text{avg}} = \frac{I_{\text{active}} \cdot t_{\text{active}} + I_{\text{light}} \cdot t_{\text{light}} + I_{\text{deep}} \cdot t_{\text{deep}}}{t_{\text{active}} + t_{\text{light}} + t_{\text{deep}}}$$
+
+$$\text{Umur Baterai (jam)} = \frac{2000\text{ mAh}}{I_{\text{avg}}\text{ (mA)}}, \qquad \text{Umur (hari)} = \frac{\text{Umur (jam)}}{24}$$
+
+- **Kesimpulan Estimasi Umur Baterai**: `... jam (... hari)`
+
+---
 
 ## Cara Build, Upload, dan Monitor
-
-Pastikan PlatformIO CLI / ekstensi PlatformIO terpasang:
 
 ```bash
 # Build
 pio run
 
-# Upload ke ESP32-S3
+# Upload ke ESP32-S3 (lepas baterai terlebih dahulu)
 pio run -t upload
 
 # Buka Serial Monitor (115200 baud)
 pio device monitor
 ```
-
-> Sesuaikan `upload_port` dan `monitor_port` di [`platformio.ini`](platformio.ini) dengan port COM board kamu.
-
-## Template Perhitungan Umur Baterai (2000 mAh)
-
-Isi hasil pengukuran arus dengan multimeter / PPK2 / INA219 pada mode `#define MODE_REALTIME 0` (gunakan nilai durasi fase Aktif & Light-Sleep yang tercetak di Serial Monitor):
-
-| Fase | Durasi per Siklus ($t$) | Arus Terukur ($I$) | Muatan per Siklus ($I \times t$) |
-|---|---|---|---|
-| Active (boot + 5 ping + serial) | `... s` *(lihat log)* | `... mA` | `... mA·s` |
-| Light-Sleep (4 × 60 ms) | `~0.24 s` | `... mA` | `... mA·s` |
-| Deep-Sleep | `120.00 s` | `... mA` | `... mA·s` |
-
-Rumus arus rata-rata dan estimasi umur baterai:
-
-$$I_{\text{avg}} = \frac{I_{\text{active}} \cdot t_{\text{active}} + I_{\text{light}} \cdot t_{\text{light}} + I_{\text{deep}} \cdot t_{\text{deep}}}{t_{\text{active}} + t_{\text{light}} + t_{\text{deep}}}$$
-
-$$\text{Umur Baterai (jam)} = \frac{2000\text{ mAh}}{I_{\text{avg}}\text{ (mA)}}, \qquad \text{Umur (hari)} = \frac{\text{Umur (jam)}}{24}$$
